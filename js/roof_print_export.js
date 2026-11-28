@@ -518,7 +518,13 @@ function segmentShells(S, mm, bricks) {
     }
     if (!j0) out.push(box(x0, x0 + gf, y0, y1, -tc / 2, tc / 2)); // 左の枠
     if (!j1) out.push(box(x1 - gf, x1, y0, y1, -tc / 2, tc / 2)); // 右の枠
-    out.push(box(j0 ? x0 : x0 + gf, j1 ? x1 : x1 - gf, gdn ? y0 : yb, gu ? y1 : y1 - gf, -pt / 2, pt / 2)); // 薄い板
+    const px0 = j0 ? x0 : x0 + gf, px1 = j1 ? x1 : x1 - gf, py1 = gu ? y1 : y1 - gf;
+    out.push(box(px0, px1, yb, py1, -pt / 2, pt / 2)); // 薄い板
+    if (gdn) {
+      // 下の台（ダボ穴）の左右だけ、下の端から（板がダボ穴の中を通らないように）
+      out.push(box(px0, fx0, y0, yb, -pt / 2, pt / 2));
+      out.push(box(fx1, px1, y0, yb, -pt / 2, pt / 2));
+    }
   }
   if (brick) {
     const s = S.s;
