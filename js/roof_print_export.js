@@ -45,6 +45,8 @@ const NOREN_HOLDER_BASE_MM = 0.8;
 const GLASS_FRAME_MM = 1.0; // 左右と上（左右は端の丸い柱に隠れる）
 const GLASS_FRAME_BOTTOM_MM = 1.8; // 下（ダボ穴が入る）
 const GLASS_PANE_T_MM = 1.0;
+// 上下がガラスどうしのとき、枠を外してダボ・ダボ穴のまわりだけ残す台の余白
+const GLASS_DOWEL_MARGIN_MM = 1.0;
 // ガラスの天井: となりのガラスの天井とつながらない辺と、ダボ穴のまわりだけ厚く、ほかは薄い板
 const GLASS_LID_FRAME_MM = 1.2;
 const GLASS_SOCKET_PAD_MM = 0.45; // 角は丸める
@@ -489,19 +491,34 @@ function segmentShells(S, mm, bricks) {
   const gf = GLASS_FRAME_MM / mm, gb = GLASS_FRAME_BOTTOM_MM / mm;
   const glass = S.kind === 'glass' && y1 - y0 > gb + gf + 1.0 / mm && x1 - x0 > 2 * gf + 1.0 / mm;
   const yb = glass ? y0 + gb : y1; // ガラスは下の枠だけを箱にする
+  // 上下の段もガラスなら、そのあいだの枠は外してダボ・ダボ穴のまわりの台だけ残す（板が上下につながる）
+  const gu = glass && !!S.glass_up;
+  const gdn = glass && !!S.glass_down && !!S.socket;
+  const cx = (x0 + x1) * 0.5;
+  const dm = GLASS_DOWEL_MARGIN_MM / mm;
+  const sl = (S.pl + 2 * WALL_SOCKET_CLEAR_MM) / mm, sw = (S.pw + 2 * WALL_SOCKET_CLEAR_MM) / mm;
+  let fx0 = x0, fx1 = x1;
+  if (gdn) {
+    const hx = sl / 2 + SOCKET_FLARE_MM / mm + dm;
+    fx0 = cx - hx; fx1 = cx + hx;
+  }
   if (S.socket) {
-    const sl = (S.pl + 2 * WALL_SOCKET_CLEAR_MM) / mm, sw = (S.pw + 2 * WALL_SOCKET_CLEAR_MM) / mm;
-    out.push(...socketedBox(x0, x1, y0, yb, -tc / 2, tc / 2, sl, sw, SOCKET_D_MM / mm, SOCKET_FLARE_MM / mm, SOCKET_FLARE_D_MM / mm));
+    out.push(...socketedBox(fx0, fx1, y0, yb, -tc / 2, tc / 2, sl, sw, SOCKET_D_MM / mm, SOCKET_FLARE_MM / mm, SOCKET_FLARE_D_MM / mm));
   } else {
-    out.push(box(x0, x1, y0, yb, -tc / 2, tc / 2));
+    out.push(box(fx0, fx1, y0, yb, -tc / 2, tc / 2));
   }
   if (glass) {
     const pt = GLASS_PANE_T_MM / mm;
-    out.push(box(x0, x1, y1 - gf, y1, -tc / 2, tc / 2)); // 上の枠
     const j0 = !!S.join0, j1 = !!S.join1; // となりのガラスと端でつながる
-    if (!j0) out.push(box(x0, x0 + gf, yb, y1 - gf, -tc / 2, tc / 2)); // 左の枠
-    if (!j1) out.push(box(x1 - gf, x1, yb, y1 - gf, -tc / 2, tc / 2)); // 右の枠
-    out.push(box(j0 ? x0 : x0 + gf, j1 ? x1 : x1 - gf, yb, y1 - gf, -pt / 2, pt / 2)); // 薄い板
+    if (gu) {
+      const hx = S.pl / mm / 2 + dm;
+      out.push(box(cx - hx, cx + hx, y1 - gf, y1, -tc / 2, tc / 2)); // ダボの台
+    } else {
+      out.push(box(x0, x1, y1 - gf, y1, -tc / 2, tc / 2)); // 上の枠
+    }
+    if (!j0) out.push(box(x0, x0 + gf, y0, y1, -tc / 2, tc / 2)); // 左の枠
+    if (!j1) out.push(box(x1 - gf, x1, y0, y1, -tc / 2, tc / 2)); // 右の枠
+    out.push(box(j0 ? x0 : x0 + gf, j1 ? x1 : x1 - gf, gdn ? y0 : yb, gu ? y1 : y1 - gf, -pt / 2, pt / 2)); // 薄い板
   }
   if (brick) {
     const s = S.s;
@@ -524,15 +541,15 @@ function segmentShells(S, mm, bricks) {
   for (const [x, join] of [[x0, glass && !!S.join0], [x1, glass && !!S.join1]]) {
     if (join) {
       // となりのガラスとつながる端: 枠の高さだけ太い柱、あいだは板の厚みの細い柱（板どうしをつなぐ）
-      out.push(vprism8(x, 0.0, t / 2, y0, yb));
-      out.push(vprism8(x, 0.0, t / 2, y1 - gf, y1));
-      out.push(vprism8(x, 0.0, GLASS_PANE_T_MM / mm / 2, yb, y1 - gf));
+      out.push(vprism8(x, 0.0, GLASS_PANE_T_MM / mm / 2, y0, y1));
+      if (!gdn) out.push(vprism8(x, 0.0, t / 2, y0, yb));
+      if (!gu) out.push(vprism8(x, 0.0, t / 2, y1 - gf, y1));
     } else {
       out.push(vprism8(x, 0.0, t / 2, y0, y1));
     }
   }
   if (S.peg) {
-    const cx = (x0 + x1) * 0.5, pl = S.pl / mm / 2, pw = S.pw / mm / 2;
+    const pl = S.pl / mm / 2, pw = S.pw / mm / 2;
     out.push(box(cx - pl, cx + pl, y1 - 0.1 / mm, y1 + PEG_H_MM / mm, -pw, pw));
   }
   return placed(out, S.w, flat(S.w));
@@ -578,7 +595,15 @@ function planCourses(solid, mm) {
     const above = segs.filter((A) => A.id !== S.id && Math.abs(A.bottom - S.top) < 1e-6 && segXZ(A).distanceTo(p) < XZ_TOL);
     if (above.length) {
       S.peg = true;
-      for (const A of above) A.socket = true;
+      let allGlass = S.kind === 'glass';
+      for (const A of above) {
+        A.socket = true;
+        if (A.kind !== 'glass') allGlass = false;
+      }
+      if (allGlass) {
+        S.glass_up = true; // 上下ともガラス: あいだの枠を外す
+        for (const A of above) A.glass_down = true;
+      }
       continue;
     }
     for (const lw of lids.get(S.top) || []) {
