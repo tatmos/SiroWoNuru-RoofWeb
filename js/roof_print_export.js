@@ -47,7 +47,7 @@ const GLASS_FRAME_BOTTOM_MM = 1.8; // 下（ダボ穴が入る）
 const GLASS_PANE_T_MM = 1.0;
 // ガラスの天井: となりのガラスの天井とつながらない辺と、ダボ穴のまわりだけ厚く、ほかは薄い板
 const GLASS_LID_FRAME_MM = 1.2;
-const GLASS_SOCKET_PAD_MM = 0.8;
+const GLASS_SOCKET_PAD_MM = 0.45; // 角は丸める
 const LEVEL_TOL = 0.2;
 const Y_TOL = 0.08;
 const XZ_TOL = 0.06;
@@ -597,7 +597,9 @@ function lidTri(w) {
 // 箱の下の面（印刷の z の下）の 4 点: 0, 1, 5, 4
 const holePolysOf = (holes) => holes.map((hb) => [[hb.v[0].x, hb.v[0].y], [hb.v[1].x, hb.v[1].y], [hb.v[5].x, hb.v[5].y], [hb.v[4].x, hb.v[4].y]]);
 
-// 凸の多角形を d だけ外へ広げる（角は Godot の offset_polygon の既定と同じく四角く落とす）
+// 凸の多角形（穴の四角そのもの。壁の向きに回った 4 点）を d だけ外へ広げる。角は丸める
+// （Godot の offset_polygon(..., JOIN_ROUND) と同じ形。角を四角いまま広げると天井の板へ直角がとび出す）
+const ROUND_SEGS_90 = 6; // 90° の角あたりの分割数
 function growConvex(ring, d) {
   const pts = ring.map((p) => V2(p[0], p[1]));
   const n = pts.length;
@@ -607,13 +609,14 @@ function growConvex(ring, d) {
   for (let i = 0; i < n; i++) {
     const pv = pts[(i + n - 1) % n], v = pts[i], nx = pts[(i + 1) % n];
     const n1 = outN(pv, v), n2 = outN(v, nx);
-    const b = n1.clone().add(n2);
-    if (b.lengthSq() < 1e-12) { out.push([v.x + d * n1.x, v.y + d * n1.y]); continue; }
-    b.normalize();
-    for (const [nn, dir] of [[n1, v.clone().sub(pv).normalize()], [n2, nx.clone().sub(v).normalize()]]) {
-      const db = dir.dot(b);
-      const t = Math.abs(db) < 1e-9 ? 0 : d * (1 - nn.dot(b)) / db;
-      out.push([v.x + d * nn.x + t * dir.x, v.y + d * nn.y + t * dir.y]);
+    const a1 = Math.atan2(n1.y, n1.x);
+    let da = Math.atan2(n2.y, n2.x) - a1;
+    // 外へ回る向き（凸なので向きは ccw で決まる）で 0..π に入れる
+    if (ccw) { while (da < 0) da += Math.PI * 2; } else { while (da > 0) da -= Math.PI * 2; }
+    const steps = Math.max(1, Math.ceil(Math.abs(da) / (Math.PI / 2) * ROUND_SEGS_90));
+    for (let k = 0; k <= steps; k++) {
+      const ang = a1 + da * k / steps;
+      out.push([v.x + d * Math.cos(ang), v.y + d * Math.sin(ang)]);
     }
   }
   return out;
