@@ -456,6 +456,24 @@ function makeSegments(solid, levels, mm) {
   return segs;
 }
 
+const segEnd = (S, x) => { const p = toWorld(S.w, V3(x, 0, 0), flat(S.w)); return V2(p.x, p.z); };
+
+// 同じ段で、端どうしがつながるガラスの壁に join0 / join1（x0 / x1 の端）をつける（その端は枠を外す）
+function markGlassJoins(segs) {
+  const glass = segs.filter((S) => S.kind === 'glass');
+  for (const S of glass) {
+    for (const [key, x] of [['join0', S.x0], ['join1', S.x1]]) {
+      const end = segEnd(S, x);
+      let hit = false;
+      for (const A of glass) {
+        if (A.id === S.id || Math.abs(A.bottom - S.bottom) > 1e-6 || Math.abs(A.top - S.top) > 1e-6) continue;
+        if (segEnd(A, A.x0).distanceTo(end) < XZ_TOL || segEnd(A, A.x1).distanceTo(end) < XZ_TOL) hit = true;
+      }
+      S[key] = hit;
+    }
+  }
+}
+
 function segXZ(S) {
   const p = toWorld(S.w, V3((S.x0 + S.x1) * 0.5, 0, 0), flat(S.w));
   return V2(p.x, p.z);
@@ -480,9 +498,10 @@ function segmentShells(S, mm, bricks) {
   if (glass) {
     const pt = GLASS_PANE_T_MM / mm;
     out.push(box(x0, x1, y1 - gf, y1, -tc / 2, tc / 2)); // 上の枠
-    out.push(box(x0, x0 + gf, yb, y1 - gf, -tc / 2, tc / 2)); // 左の枠
-    out.push(box(x1 - gf, x1, yb, y1 - gf, -tc / 2, tc / 2)); // 右の枠
-    out.push(box(x0 + gf, x1 - gf, yb, y1 - gf, -pt / 2, pt / 2)); // 真ん中の薄い板
+    const j0 = !!S.join0, j1 = !!S.join1; // となりのガラスと端でつながる
+    if (!j0) out.push(box(x0, x0 + gf, yb, y1 - gf, -tc / 2, tc / 2)); // 左の枠
+    if (!j1) out.push(box(x1 - gf, x1, yb, y1 - gf, -tc / 2, tc / 2)); // 右の枠
+    out.push(box(j0 ? x0 : x0 + gf, j1 ? x1 : x1 - gf, yb, y1 - gf, -pt / 2, pt / 2)); // 薄い板
   }
   if (brick) {
     const s = S.s;
@@ -501,7 +520,17 @@ function segmentShells(S, mm, bricks) {
       }
     }
   }
-  for (const x of [x0, x1]) out.push(vprism8(x, 0.0, t / 2, y0, y1));
+  // 壁の両端の角を丸い柱で埋める（厚くした壁が六角の角で合わさるときのすき間）
+  for (const [x, join] of [[x0, glass && !!S.join0], [x1, glass && !!S.join1]]) {
+    if (join) {
+      // となりのガラスとつながる端: 枠の高さだけ太い柱、あいだは板の厚みの細い柱（板どうしをつなぐ）
+      out.push(vprism8(x, 0.0, t / 2, y0, yb));
+      out.push(vprism8(x, 0.0, t / 2, y1 - gf, y1));
+      out.push(vprism8(x, 0.0, GLASS_PANE_T_MM / mm / 2, yb, y1 - gf));
+    } else {
+      out.push(vprism8(x, 0.0, t / 2, y0, y1));
+    }
+  }
   if (S.peg) {
     const cx = (x0 + x1) * 0.5, pl = S.pl / mm / 2, pw = S.pw / mm / 2;
     out.push(box(cx - pl, cx + pl, y1 - 0.1 / mm, y1 + PEG_H_MM / mm, -pw, pw));
@@ -542,6 +571,7 @@ function planCourses(solid, mm) {
     lids.get(L).push(w);
   }
   const segs = makeSegments(solid, levels, mm);
+  markGlassJoins(segs);
   const pockets = new Map();
   for (const S of segs) {
     const p = segXZ(S);
