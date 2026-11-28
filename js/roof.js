@@ -1,6 +1,7 @@
 // 拠点の建物の屋上（ゲームの scripts/ui/lobby_console_terminal.gd の dome_shell_world_y_at と寸法）。
 // ゲームでは建物（LobbyConsole）が y = 1.26 に立つ。JSON の座標はワールドのままなので、ここも同じ高さにする。
 import * as THREE from 'three';
+import { buildScenery } from './scenery.js';
 
 export const BASE_Y = 1.26;
 const PAD_INNER_FLOOR_TOP = 0.52;
@@ -26,6 +27,43 @@ const ROOMS = [
   ['strategy', -17.6, -5.6, -26.5, -14.5, PAD_INNER_FLOOR_TOP + 3.6 + ROOF_T],
 ];
 export const ROOF_Y = BASE_Y + ROOF_TOP;
+
+// 寝室の天井の箱（ゲームの _build_mezzanine の BedroomPop*・BedroomCeiling）。屋上から BED_POP だけ出ている。
+// 中には入れない。上には乗れる（積んだ建材から登る）
+const MEZZ_X0 = 5.2;
+const BED_POP = 3.6;
+const BED_CEIL_T = 0.32;
+const PAD_WALL_T = 0.58;
+const ROOF_DOOR_W = 1.65;
+const ROOF_DOOR_H = 2.3;
+const ROOF_STAIR_W = 1.5;
+export const BED_BOX = { x0: MEZZ_X0, x1: HALL_HALF_X, z0: MEZZ_Z0, z1: MEZZ_Z1, top: ROOF_Y + BED_POP };
+
+const inBed = (x, z, r) => x > BED_BOX.x0 - r && x < BED_BOX.x1 + r && z > BED_BOX.z0 - r && z < BED_BOX.z1 + r;
+// 足元が箱の上より低いとき、箱の中（半径 r ぶん広げる）へは進めない
+export function bedBlocks(x, z, r, feetY, step = 0.35) {
+  return feetY < BED_BOX.top - step && inBed(x, z, r);
+}
+// 箱の上の床の高さ（箱の上でなければ -Infinity）
+export function bedTopAt(x, z) {
+  return inBed(x, z, 0.0) ? BED_BOX.top : -Infinity;
+}
+// レイが箱に当たる所: {t, top}（top: 上の面に当たった）。当たらなければ null
+export function bedRayHit(origin, dir, maxT) {
+  const lo = [BED_BOX.x0, ROOF_Y, BED_BOX.z0], hi = [BED_BOX.x1, BED_BOX.top, BED_BOX.z1];
+  const o = [origin.x, origin.y, origin.z], d = [dir.x, dir.y, dir.z];
+  let t0 = 0, t1 = maxT, axis = -1;
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(d[i]) < 1e-9) { if (o[i] < lo[i] || o[i] > hi[i]) return null; continue; }
+    let a = (lo[i] - o[i]) / d[i], b = (hi[i] - o[i]) / d[i];
+    if (a > b) [a, b] = [b, a];
+    if (a > t0) { t0 = a; axis = i; }
+    if (b < t1) t1 = b;
+    if (t0 > t1) return null;
+  }
+  if (axis < 0) return null; // 箱の中から
+  return { t: t0, top: axis === 1 && d[1] < 0 };
+}
 
 // 屋上スラブのワールド Y。建物の外は極大負値
 export function domeShellY(x, z) {
@@ -83,12 +121,9 @@ export function buildRoofScene(scene, texLoader) {
   // 本館
   const hallH = ROOF_TOP;
   box(HALL_HALF_X * 2, hallH, HALL_HALF_Z * 2, 0, BASE_Y + hallH / 2 - 0.15, 0, plaster);
-  // 屋上の床（タイル模様）
-  const tileTex = makeRoofTileTexture();
-  tileTex.wrapS = tileTex.wrapT = THREE.RepeatWrapping;
-  tileTex.repeat.set(HALL_HALF_X, HALL_HALF_Z);
+  // 屋上の床（ゲームと同じく継ぎ目のない塗りの床）
   const roofTop = new THREE.Mesh(new THREE.PlaneGeometry(HALL_HALF_X * 2, HALL_HALF_Z * 2),
-    new THREE.MeshStandardMaterial({ map: tileTex, roughness: 0.95 }));
+    new THREE.MeshStandardMaterial({ color: 0xc6c0b4, roughness: 0.95 }));
   roofTop.rotation.x = -Math.PI / 2;
   roofTop.position.set(0, ROOF_Y + 0.002, 0);
   roofTop.receiveShadow = true;
@@ -112,6 +147,20 @@ export function buildRoofScene(scene, texLoader) {
     box(x1 - x0, h, z1 - z0, (x0 + x1) / 2, BASE_Y + h / 2 - 0.1, (z0 + z1) / 2, name === 'tart' ? trim : plaster, name);
     box(x1 - x0 + 0.2, 0.12, z1 - z0 + 0.2, (x0 + x1) / 2, BASE_Y + top - 0.06, (z0 + z1) / 2, roofMat);
   }
+  // 寝室の天井の箱（屋上から出ている所）。上の板は木の色、南の面に屋上への出入口
+  {
+    const b = BED_BOX, wallTop = b.top - BED_CEIL_T, slabX1 = HALL_HALF_X - PAD_WALL_T;
+    box(b.x1 - b.x0, wallTop - ROOF_Y + 0.3, b.z1 - b.z0, (b.x0 + b.x1) / 2, (ROOF_Y - 0.3 + wallTop) / 2, (b.z0 + b.z1) / 2, plaster, 'BedroomPop');
+    const wood = new THREE.MeshStandardMaterial({ color: 0xb48a58, roughness: 0.8 });
+    box(slabX1 - b.x0, BED_CEIL_T, b.z1 - b.z0, (b.x0 + slabX1) / 2, b.top - BED_CEIL_T / 2, (b.z0 + b.z1) / 2, wood, 'BedroomCeiling');
+    box(b.x1 - slabX1, BED_CEIL_T, b.z1 - b.z0, (slabX1 + b.x1) / 2, b.top - BED_CEIL_T / 2, (b.z0 + b.z1) / 2, plaster);
+    const doorX = HALL_HALF_X - PAD_WALL_T - 0.22 - ROOF_STAIR_W / 2;
+    const door = new THREE.Mesh(new THREE.PlaneGeometry(ROOF_DOOR_W, ROOF_DOOR_H),
+      new THREE.MeshStandardMaterial({ color: 0x3b3029, roughness: 1 }));
+    door.position.set(doorX, ROOF_Y + ROOF_DOOR_H / 2, b.z0 - 0.01);
+    door.rotation.y = Math.PI;
+    group.add(door);
+  }
   // 寝室の上のふち（落ちないように低い縁）
   const rimH = 0.45;
   const ry = ROOF_Y - 0.52 + rimH / 2;
@@ -120,57 +169,16 @@ export function buildRoofScene(scene, texLoader) {
   box(34.6 - 25.45, rimH, 0.2, (25.45 + 34.6) / 2, ry, 3.6 - 0.1, parapetMat);
   box(25.45 - 20, rimH, 0.2, (20 + 25.45) / 2, ROOF_Y - 0.62 + rimH / 2, 7.6 - 0.1, parapetMat);
   box(0.2, rimH, 4.0, 25.45 - 0.1, ROOF_Y - 0.62 + rimH / 2, 5.6, parapetMat);
-  // 地面
+  // 地面（草）と、石畳・木（scenery.js）
   const ground = new THREE.Mesh(new THREE.CircleGeometry(260, 48),
-    new THREE.MeshStandardMaterial({ color: 0x7fa65a, roughness: 1 }));
+    new THREE.MeshStandardMaterial({ color: 0x6f9a4a, roughness: 1 }));
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = BASE_Y - 0.3;
   ground.receiveShadow = true;
   group.add(ground);
-  // 石畳の広場
-  const plaza = new THREE.Mesh(new THREE.CircleGeometry(46, 48),
-    new THREE.MeshStandardMaterial({ color: 0xe2dac8, roughness: 1 }));
-  plaza.rotation.x = -Math.PI / 2;
-  plaza.position.y = BASE_Y - 0.28;
-  plaza.receiveShadow = true;
-  group.add(plaza);
-  // 遠くの木
-  const treeMat = new THREE.MeshStandardMaterial({ color: 0x4f7d3a, roughness: 1 });
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a5a3a, roughness: 1 });
-  const cone = new THREE.ConeGeometry(2.2, 6, 7);
-  const trunk = new THREE.CylinderGeometry(0.3, 0.4, 2, 6);
-  let seed = 7;
-  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  for (let i = 0; i < 70; i++) {
-    const a = rnd() * Math.PI * 2, d = 60 + rnd() * 120;
-    const x = Math.cos(a) * d, z = Math.sin(a) * d, s = 0.7 + rnd() * 1.2;
-    const t = new THREE.Mesh(trunk, trunkMat);
-    t.position.set(x, BASE_Y + s, z);
-    t.scale.setScalar(s);
-    const c = new THREE.Mesh(cone, treeMat);
-    c.position.set(x, BASE_Y + s * 5, z);
-    c.scale.setScalar(s);
-    c.castShadow = true;
-    group.add(t, c);
-  }
+  buildScenery(group, texLoader, BASE_Y - 0.3);
   scene.add(group);
   return group;
-}
-
-function makeRoofTileTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 64;
-  const g = c.getContext('2d');
-  g.fillStyle = '#d9d3c6';
-  g.fillRect(0, 0, 64, 64);
-  g.fillStyle = '#ebe6db';
-  g.fillRect(2, 2, 60, 60);
-  g.fillStyle = 'rgba(0,0,0,0.05)';
-  for (let i = 0; i < 40; i++) g.fillRect((i * 37) % 60, (i * 23) % 60, 3, 2);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
 }
 
 // プレイヤーの足元の高さ（屋上の床）

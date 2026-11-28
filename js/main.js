@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import {
   Piece, resolveBuildingPlacement, gridAt, isBuildingKind, xz,
 } from './wall.js';
-import { buildRoofScene, domeShellY, insideWalk, spawnPoint, ROOF_Y } from './roof.js';
+import { buildRoofScene, domeShellY, insideWalk, spawnPoint, ROOF_Y, bedBlocks, bedTopAt, bedRayHit, BED_BOX } from './roof.js';
 import { buildPieceMesh, setMarbleTexture, disposeObject } from './pieces_view.js';
 import { toJson, fromJson } from './roof_build_io.js';
 import { export3mf } from './roof_print_export.js';
@@ -51,7 +51,7 @@ renderer.xr.enabled = true;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x9fd0f0);
-scene.fog = new THREE.Fog(0xd6eaf6, 90, 300);
+scene.fog = new THREE.Fog(new THREE.Color().setRGB(0.56, 0.74, 0.93, THREE.SRGBColorSpace), 90, 300);
 const rig = new THREE.Group();
 scene.add(rig);
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 400);
@@ -68,30 +68,101 @@ Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, n
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
-// 空: シェーダーで描く（天頂の濃い青 → 地平の淡い青、太陽の円と光のにじみ）。プレイヤーについて動く。
+// 空: シェーダーで描く（ゲームの shaders/procedural_sky.gdshaderinc の昼の色と雲）。プレイヤーについて動く。
+// 雲は観測者の下に中心がある球面に張ったノイズ（天頂でゆがまず、地平の雲も有限の大きさ）。
 // 同じ空を映りこみ用の環境マップにする（ガラス・大理石・レンガのつやが空を映す）
+// 色はゲームと同じ sRGB の値をそのまま出す
+const SKY = {
+  zenith: [0.1, 0.3, 0.78], horizon: [0.56, 0.74, 0.93], ground: [0.62, 0.68, 0.72],
+  cloudLit: [1.0, 1.0, 1.0], cloudShade: [0.55, 0.6, 0.72],
+  coverage: 0.42, softness: 0.22, scale: 0.27, curve: 5.0, opacity: 0.92,
+};
+// 継ぎ目のない fbm のノイズ（ゲームの FastNoiseLite の代わり。0..1 に広げる）
+function makeCloudNoise(size = 256) {
+  const data = new Float32Array(size * size);
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let oct = 0, cells = 6, amp = 1.0; oct < 5; oct++, cells *= 2, amp *= 0.5) {
+    const lat = new Float32Array(cells * cells);
+    for (let k = 0; k < lat.length; k++) lat[k] = rnd();
+    for (let y = 0; y < size; y++) {
+      const fy = (y / size) * cells, y0 = Math.floor(fy), ty = fy - y0, sy = ty * ty * (3 - 2 * ty);
+      for (let x = 0; x < size; x++) {
+        const fx = (x / size) * cells, x0 = Math.floor(fx), tx = fx - x0, sx = tx * tx * (3 - 2 * tx);
+        const at = (i, j) => lat[((j % cells) * cells) + (i % cells)];
+        const a = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * sx;
+        const b = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * sx;
+        data[y * size + x] += (a + (b - a) * sy) * amp;
+      }
+    }
+  }
+  let lo = Infinity, hi = -Infinity;
+  for (const v of data) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  const px = new Uint8Array(size * size * 4);
+  for (let k = 0; k < data.length; k++) {
+    const v = Math.round(((data[k] - lo) / (hi - lo)) * 255);
+    px[k * 4] = px[k * 4 + 1] = px[k * 4 + 2] = v; px[k * 4 + 3] = 255;
+  }
+  const t = new THREE.DataTexture(px, size, size, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+const cloudNoise = makeCloudNoise();
 function makeSky(radius) {
+  const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false, toneMapped: false,
     uniforms: {
       sunDir: { value: SUN_OFFSET.clone().normalize() },
-      zenith: { value: new THREE.Color(0x2f6fd6) },
-      horizon: { value: new THREE.Color(0xb9dcf5) },
-      ground: { value: new THREE.Color(0xd9e6ee) },
+      zenith: { value: v3(SKY.zenith) },
+      horizon: { value: v3(SKY.horizon) },
+      ground: { value: v3(SKY.ground) },
+      cloudNoise: { value: cloudNoise },
+      cloudLit: { value: v3(SKY.cloudLit) },
+      cloudShade: { value: v3(SKY.cloudShade) },
+      cloudOffset: { value: new THREE.Vector2() },
     },
     vertexShader: `varying vec3 vDir;
       void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `uniform vec3 sunDir; uniform vec3 zenith; uniform vec3 horizon; uniform vec3 ground; varying vec3 vDir;
+    fragmentShader: `uniform vec3 sunDir; uniform vec3 zenith; uniform vec3 horizon; uniform vec3 ground;
+      uniform sampler2D cloudNoise; uniform vec3 cloudLit; uniform vec3 cloudShade; uniform vec2 cloudOffset;
+      varying vec3 vDir;
+      float density(vec2 uv) {
+        float n = texture2D(cloudNoise, uv).r * 0.68 + texture2D(cloudNoise, uv * 2.7 + vec2(0.37, 0.71)).r * 0.32;
+        float th = 1.0 - ${SKY.coverage.toFixed(3)};
+        return smoothstep(th, th + ${SKY.softness.toFixed(3)}, n);
+      }
       void main() {
         vec3 d = normalize(vDir);
         float h = d.y;
         vec3 col = h > 0.0 ? mix(horizon, zenith, pow(h, 0.55)) : mix(horizon, ground, pow(min(-h * 4.0, 1.0), 0.6));
-        float s = max(dot(d, normalize(sunDir)), 0.0);
-        col += vec3(1.0, 0.95, 0.85) * (pow(s, 900.0) * 1.6 + pow(s, 40.0) * 0.35 + pow(s, 6.0) * 0.12);
+        vec3 sd = normalize(sunDir);
+        float s = max(dot(d, sd), 0.0);
+        col += vec3(1.0, 0.96, 0.88) * (pow(s, 900.0) * 1.6 + pow(s, 40.0) * 0.35 + pow(s, 6.0) * 0.12);
+        if (h > -0.02) {
+          float curve = ${SKY.curve.toFixed(2)};
+          float ry = curve * max(h, 0.0);
+          float dist = sqrt(ry * ry + 2.0 * curve + 1.0) - ry;
+          vec2 uv = d.xz * dist * ${SKY.scale.toFixed(3)} + cloudOffset;
+          float dens = density(uv);
+          if (dens > 0.001) {
+            vec2 sunFlat = normalize(vec2(sd.x, sd.z) + 1e-5);
+            float toward = density(uv + sunFlat * 0.035);
+            float lit = clamp(1.0 - (toward - dens) * 1.6 - dens * 0.35, 0.0, 1.0);
+            vec3 c = mix(cloudShade, cloudLit, lit);
+            c += vec3(1.0, 0.96, 0.88) * pow(s, 8.0) * (1.0 - dens) * 0.6;
+            c = mix(c, horizon, (1.0 - smoothstep(0.0, 0.3, h)) * 0.55);
+            col = mix(col, c, dens * ${SKY.opacity.toFixed(2)} * smoothstep(-0.02, 0.06, h));
+          }
+        }
         gl_FragColor = vec4(min(col, vec3(1.0)), 1.0);
       }`,
   });
-  const m = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 16), mat);
+  const m = new THREE.Mesh(new THREE.SphereGeometry(radius, 48, 24), mat);
   m.frustumCulled = false;
   return m;
 }
@@ -245,6 +316,8 @@ function groundAt(x, z, feetY) {
   let best = -Infinity;
   const dome = domeShellY(x, z);
   if (dome > -1000 && dome <= feetY + STEP) best = dome;
+  const bed = bedTopAt(x, z); // 寝室の天井の箱の上
+  if (bed <= feetY + STEP && bed > best) best = bed;
   const here = new THREE.Vector3(x, feetY, z);
   for (const p of world.pieces) {
     if (p.isCurtain || p.position.distanceToSquared(here) > 16) continue;
@@ -258,6 +331,11 @@ function groundAt(x, z, feetY) {
     if (y <= feetY + STEP && y > best) best = y;
   }
   return best;
+}
+
+// 歩ける所か（屋上の範囲の中で、寝室の天井の箱の壁に入らない）
+function walkable(x, z, r, feetY) {
+  return insideWalk(x, z, r) && !bedBlocks(x, z, r, feetY);
 }
 
 // 縦の壁を押し返す（xz の円と箱）
@@ -348,7 +426,7 @@ function onLanded(fallH) {
 const climber = new Climber({
   pieces: () => world.pieces,
   groundAt: (x, z, feetY) => groundAt(x, z, feetY),
-  insideWalk: (x, z, r) => insideWalk(x, z, r),
+  insideWalk: (x, z, r) => walkable(x, z, r, player.pos.y),
   onMantleLand: (fallH) => playLand(fallH),
 });
 
@@ -404,12 +482,12 @@ function stepPlayer(dt, viewYaw, inXrMove = false) {
 
   const pos = player.pos;
   const nx = pos.x + player.vel.x * dt;
-  if (insideWalk(nx, pos.z, RADIUS)) pos.x = nx; else player.vel.x = 0;
+  if (walkable(nx, pos.z, RADIUS, pos.y)) pos.x = nx; else player.vel.x = 0;
   const nz = pos.z + player.vel.z * dt;
-  if (insideWalk(pos.x, nz, RADIUS)) pos.z = nz; else player.vel.z = 0;
+  if (walkable(pos.x, nz, RADIUS, pos.y)) pos.z = nz; else player.vel.z = 0;
   const before = pos.clone();
   pushOutOfWalls(pos);
-  if (!insideWalk(pos.x, pos.z, RADIUS)) { pos.x = before.x; pos.z = before.z; }
+  if (!walkable(pos.x, pos.z, RADIUS, pos.y)) { pos.x = before.x; pos.z = before.z; }
 
   const ground = groundAt(pos.x, pos.z, pos.y);
   const ny = pos.y + player.vel.y * dt;
@@ -468,6 +546,12 @@ function castAim(origin, dir) {
     if (Math.abs(domeShellY(px, pz) - y) > 0.01) continue;
     bestD = t;
     best = { point: new THREE.Vector3(px, y, pz), piece: null };
+  }
+  // 寝室の天井の箱: 上の面には置ける。横の壁はレイを止める
+  const bh = bedRayHit(origin, dir, bestD);
+  if (bh) {
+    bestD = bh.t;
+    best = bh.top ? { point: origin.clone().addScaledVector(dir, bh.t).setY(BED_BOX.top), piece: null } : null;
   }
   for (const p of world.pieces) {
     // 暖簾は当たり判定が無い。回収のときと、暖簾を選んでいるとき（暖簾の下に吊るす）だけねらえる（ゲームと同じ）
@@ -607,6 +691,7 @@ function evaluateAim(origin, dir) {
   if (roof <= -1000 || pos.y < roof - 0.15) {
     if (!(kind === 'curtain' && snap.support)) { ok = false; aimState.reason = '屋上の上に置けます'; }
   }
+  if (bedBlocks(pos.x, pos.z, -0.05, pos.y, 0.15)) { ok = false; aimState.reason = '寝室の壁の中には置けません'; }
   if ((stock[kind] | 0) <= 0) { ok = false; aimState.reason = `${ITEMS[selected].label}がありません（宝箱から出ます）`; }
   aimState.target = { ...snap, ok, kind };
 }
@@ -993,7 +1078,7 @@ const chests = new Chests(scene, {
     for (let i = 0; i < 30; i++) {
       const a = Math.random() * Math.PI * 2, d = 2.5 + Math.random() * 5;
       const x = center.x + Math.cos(a) * d, z = center.z + Math.sin(a) * d;
-      if (insideWalk(x, z, 0.8)) return new THREE.Vector3(x, groundAt(x, z, ROOF_Y + 30), z);
+      if (insideWalk(x, z, 0.8) && !bedBlocks(x, z, 0.8, ROOF_Y)) return new THREE.Vector3(x, groundAt(x, z, ROOF_Y + 30), z);
     }
     return new THREE.Vector3(0, ROOF_Y, 0);
   },
@@ -1199,6 +1284,7 @@ function frameBody() {
   links.update(aimOrigin, aimDir);
   sun.position.copy(player.pos).add(SUN_OFFSET);
   sky.position.copy(player.pos);
+  sky.material.uniforms.cloudOffset.value.x += dt * 0.0015; // 雲はゆっくり流れる
   sun.target.position.copy(player.pos);
 
   saveTimer += dt;
