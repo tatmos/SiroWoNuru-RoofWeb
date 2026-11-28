@@ -270,7 +270,7 @@ function flatBrickShells(w, mm, topY = NaN) {
         }
       }
       const bottom = [], top = [];
-      for (let j = 0; j < nn; j++) { bottom.push(j); top.push(nn + j); }
+      for (let j = 0; j < nn; j++) { bottom.push(nn - 1 - j); top.push(nn + j); } // 下の面は逆回り（向きをそろえる）
       const faces = [bottom, top];
       for (let j = 0; j < nn; j++) faces.push([j, (j + 1) % nn, nn + (j + 1) % nn, nn + j]);
       shells.push({ v: verts, f: faces });
