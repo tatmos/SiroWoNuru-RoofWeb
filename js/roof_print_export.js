@@ -39,6 +39,15 @@ const NOREN_SLOT_L_MM = 2.0;
 const NOREN_HOLDER_T_MM = 3.4;
 const NOREN_ROD_DROP_MM = 2.2;
 const NOREN_ROD_END_CLEAR_MM = 0.2;
+// 溝の底の厚み。受けはここから下を 45 度の斜めにして壁の端へつなぐ（サポートなしで刷れる）
+const NOREN_HOLDER_BASE_MM = 0.8;
+// ガラスの壁: ダボのある枠は壁の厚みのまま、真ん中を薄い板にしてガラスらしく
+const GLASS_FRAME_MM = 1.0; // 左右と上（左右は端の丸い柱に隠れる）
+const GLASS_FRAME_BOTTOM_MM = 1.8; // 下（ダボ穴が入る）
+const GLASS_PANE_T_MM = 1.0;
+// ガラスの天井: となりのガラスの天井とつながらない辺と、ダボ穴のまわりだけ厚く、ほかは薄い板
+const GLASS_LID_FRAME_MM = 1.2;
+const GLASS_SOCKET_PAD_MM = 0.8;
 const LEVEL_TOL = 0.2;
 const Y_TOL = 0.08;
 const XZ_TOL = 0.06;
@@ -105,7 +114,8 @@ export function export3mf(rows, scale = 100.0, withBase = true, bricks = true, t
       const lidSh = [], lidTop = [];
       for (const w of cl) {
         if (matOf(w) !== mat) continue;
-        lidSh.push(...lidShells(w, L, mm, holes));
+        if (mat === 'glass') lidSh.push(...glassLidShells(w, L, mm, holes, cl));
+        else lidSh.push(...lidShells(w, L, mm, holes));
         if (bricks && String(w.kind || '') === 'wall') lidTop.push(...flatBrickShells(w, mm, L + LID_T_MM / mm));
       }
       lidSh.push(...withoutOverlaps(lidTop, holes));
@@ -458,11 +468,21 @@ function segmentShells(S, mm, bricks) {
   const brick = S.pattern && bricks;
   const tc = brick ? t - 2 * gd : t;
   const out = [];
+  const gf = GLASS_FRAME_MM / mm, gb = GLASS_FRAME_BOTTOM_MM / mm;
+  const glass = S.kind === 'glass' && y1 - y0 > gb + gf + 1.0 / mm && x1 - x0 > 2 * gf + 1.0 / mm;
+  const yb = glass ? y0 + gb : y1; // ガラスは下の枠だけを箱にする
   if (S.socket) {
     const sl = (S.pl + 2 * WALL_SOCKET_CLEAR_MM) / mm, sw = (S.pw + 2 * WALL_SOCKET_CLEAR_MM) / mm;
-    out.push(...socketedBox(x0, x1, y0, y1, -tc / 2, tc / 2, sl, sw, SOCKET_D_MM / mm, SOCKET_FLARE_MM / mm, SOCKET_FLARE_D_MM / mm));
+    out.push(...socketedBox(x0, x1, y0, yb, -tc / 2, tc / 2, sl, sw, SOCKET_D_MM / mm, SOCKET_FLARE_MM / mm, SOCKET_FLARE_D_MM / mm));
   } else {
-    out.push(box(x0, x1, y0, y1, -tc / 2, tc / 2));
+    out.push(box(x0, x1, y0, yb, -tc / 2, tc / 2));
+  }
+  if (glass) {
+    const pt = GLASS_PANE_T_MM / mm;
+    out.push(box(x0, x1, y1 - gf, y1, -tc / 2, tc / 2)); // 上の枠
+    out.push(box(x0, x0 + gf, yb, y1 - gf, -tc / 2, tc / 2)); // 左の枠
+    out.push(box(x1 - gf, x1, yb, y1 - gf, -tc / 2, tc / 2)); // 右の枠
+    out.push(box(x0 + gf, x1 - gf, yb, y1 - gf, -pt / 2, pt / 2)); // 真ん中の薄い板
   }
   if (brick) {
     const s = S.s;
@@ -564,6 +584,86 @@ function lidShells(w, level, mm, holes) {
     if (sh) out.push(sh);
   }
   out.push(extrudeRings([tri], mid, level + t));
+  return out;
+}
+
+function lidTri(w) {
+  const pts = triangleVerts(absSpan(w), 0.0).v;
+  const tri = [];
+  for (let j = 0; j < 3; j++) { const q = toWorld(w, pts[j], flat(w)); tri.push([q.x, -q.z]); }
+  return tri;
+}
+
+// 箱の下の面（印刷の z の下）の 4 点: 0, 1, 5, 4
+const holePolysOf = (holes) => holes.map((hb) => [[hb.v[0].x, hb.v[0].y], [hb.v[1].x, hb.v[1].y], [hb.v[5].x, hb.v[5].y], [hb.v[4].x, hb.v[4].y]]);
+
+// 凸の多角形を d だけ外へ広げる（角は Godot の offset_polygon の既定と同じく四角く落とす）
+function growConvex(ring, d) {
+  const pts = ring.map((p) => V2(p[0], p[1]));
+  const n = pts.length;
+  const ccw = ringArea(ring) > 0;
+  const outN = (a, b) => { const e = b.clone().sub(a).normalize(); return ccw ? V2(e.y, -e.x) : V2(-e.y, e.x); };
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const pv = pts[(i + n - 1) % n], v = pts[i], nx = pts[(i + 1) % n];
+    const n1 = outN(pv, v), n2 = outN(v, nx);
+    const b = n1.clone().add(n2);
+    if (b.lengthSq() < 1e-12) { out.push([v.x + d * n1.x, v.y + d * n1.y]); continue; }
+    b.normalize();
+    for (const [nn, dir] of [[n1, v.clone().sub(pv).normalize()], [n2, nx.clone().sub(v).normalize()]]) {
+      const db = dir.dot(b);
+      const t = Math.abs(db) < 1e-9 ? 0 : d * (1 - nn.dot(b)) / db;
+      out.push([v.x + d * nn.x + t * dir.x, v.y + d * nn.y + t * dir.y]);
+    }
+  }
+  return out;
+}
+
+// ガラスの天井: 薄い板（GLASS_PANE_T_MM。置き台側）と、厚い所（LID_T_MM）。厚い所は、同じ高さのほかのガラスの
+// 天井とつながらない辺の枠と、ダボ穴のまわり。穴は holes の深さまであける
+function glassLidShells(w, level, mm, holes, lidsHere) {
+  const PC = window.polygonClipping;
+  const tri = lidTri(w);
+  const t = LID_T_MM / mm, pt = GLASS_PANE_T_MM / mm, fw = GLASS_LID_FRAME_MM / mm;
+  const mid = level + Math.min(SOCKET_D_MM / mm, t);
+  const hole = holePolysOf(holes);
+  const minusHoles = (polys) => (hole.length ? PC.difference(polys, ...hole.map((h) => [h])) : polys);
+  const out = [];
+  for (const shape of minusHoles([[tri]])) {
+    const sh = extrudeRings(shape, level, Math.min(level + pt, mid));
+    if (sh) out.push(sh);
+  }
+  const others = lidsHere.filter((m) => m !== w && matOf(m) === 'glass').map(lidTri);
+  const c = [(tri[0][0] + tri[1][0] + tri[2][0]) / 3, (tri[0][1] + tri[1][1] + tri[2][1]) / 3];
+  const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  const thick = [];
+  for (let i = 0; i < 3; i++) {
+    const a = tri[i], b = tri[(i + 1) % 3];
+    let shared = false;
+    for (const o of others) {
+      for (let j = 0; j < 3; j++) {
+        const oa = o[j], ob = o[(j + 1) % 3];
+        if ((dist(a, oa) < XZ_TOL && dist(b, ob) < XZ_TOL) || (dist(a, ob) < XZ_TOL && dist(b, oa) < XZ_TOL)) shared = true;
+      }
+    }
+    if (shared) continue; // となりのガラスの天井とつながる辺は枠にしない
+    let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+    const len = Math.hypot(nx, ny);
+    nx /= len; ny /= len;
+    if ((c[0] - a[0]) * nx + (c[1] - a[1]) * ny < 0) { nx = -nx; ny = -ny; }
+    thick.push([a, b, [b[0] + nx * fw, b[1] + ny * fw], [a[0] + nx * fw, a[1] + ny * fw]]);
+  }
+  for (const h of hole) thick.push(growConvex(h, GLASS_SOCKET_PAD_MM / mm));
+  for (const q of thick) {
+    for (const piece of PC.intersection([q], [tri])) {
+      for (const shape of minusHoles([piece])) {
+        const sh = extrudeRings(shape, level, mid);
+        if (sh) out.push(sh);
+      }
+      const top = extrudeRings(piece, mid, level + t);
+      if (top) out.push(top);
+    }
+  }
   return out;
 }
 
@@ -740,6 +840,30 @@ function mergeNorenRuns(cols) {
   });
 }
 
+// 受けの下の面の高さ: 溝の口（u = c2）で yb、壁の端（u = 0）へ 45 度で下がる。B より下には出ない
+const holderUnder = (u, c2, yb, B) => Math.max(B, yb - (c2 - u));
+
+// u = ua..ub の、上 top・下は 45 度の斜めの面の多角形（ローカルの xy。x = side * (s/2 - u)）
+function holderProfile(side, s, ua, ub, c2, yb, B, top) {
+  const pts = [V2(ua, top), V2(ub, top), V2(ub, holderUnder(ub, c2, yb, B))];
+  const uk = c2 - (yb - B); // 斜めが B に届く所
+  if (ua < uk && uk < ub) pts.push(V2(uk, B));
+  pts.push(V2(ua, holderUnder(ua, c2, yb, B)));
+  return pts.map((p) => V2(side * (s / 2 - p.x), p.y));
+}
+
+// 暖簾の棒の受け（ローカル。u は壁の端から内へ）。溝（u = c1..c2、slotB より上、幅 slotW）の下は yb まで埋め、
+// その下は壁の端へ 45 度で下がる斜めの面（下から刷ってもサポートが要らない）。下の床までは伸ばさない
+function holderShells(side, s, c1, c2, B, T, yb, slotB, slotW, ht) {
+  const out = [prism(holderProfile(side, s, 0.0, c1, c2, yb, B, T), -ht / 2, ht / 2), // 奥
+    prism(holderProfile(side, s, c1, c2, c2, yb, B, slotB), -ht / 2, ht / 2)]; // 溝の下
+  const xa = side * (s / 2 - c1), xb = side * (s / 2 - c2);
+  for (const [za, zb] of [[-ht / 2, -slotW / 2], [slotW / 2, ht / 2]]) { // 溝の前・後ろ
+    out.push(prism([V2(xa, slotB), V2(xb, slotB), V2(xb, T), V2(xa, T)], za, zb));
+  }
+  return out;
+}
+
 function planNoren(colsIn, levels, lids, segs, mm) {
   const out = [];
   let skipped = 0;
@@ -770,11 +894,7 @@ function planNoren(colsIn, levels, lids, segs, mm) {
     const xs = new Map();
     for (const [side, [S, d]] of sides) {
       const c1 = s / 2 - d, c2 = s / 2 - d - slotL;
-      const sh = [box(Math.min(side * s / 2, side * c1), Math.max(side * s / 2, side * c1), B, T, -ht / 2, ht / 2)];
-      const lo = Math.min(side * c1, side * c2), hi = Math.max(side * c1, side * c2);
-      sh.push(box(lo, hi, B, slotB, -ht / 2, ht / 2));
-      sh.push(box(lo, hi, slotB, T, -ht / 2, -slotW / 2));
-      sh.push(box(lo, hi, slotB, T, slotW / 2, ht / 2));
+      const sh = holderShells(side, s, d, d + slotL, B, T, slotB - NOREN_HOLDER_BASE_MM / mm, slotB, slotW, ht);
       if (!holders.has(S.id)) holders.set(S.id, [S, []]);
       holders.get(S.id)[1].push(...placed(sh, w, center));
       xs.set(side, V2(side * c1, side * c2));
