@@ -40,6 +40,8 @@ export class PlayerView {
     model.position.y -= box2.min.y;
     this.root.add(model);
     this.model = model;
+    this.modelBase = model.position.clone();
+    this.fly = 0;
     this.mixer = new THREE.AnimationMixer(model);
     for (const clip of gltf.animations) {
       const name = clip.name.toLowerCase();
@@ -109,7 +111,7 @@ export class PlayerView {
 
   // facing: 体の向き（PC・スマホはカメラの向き。ゲームと同じく横歩きでも体は回さない）。
   // 地上では待機クリップを土台に、手続きの歩き（gait.js。ゲームの procedural_gait.gd）で脚・腰・腕を動かす
-  update(dt, pos, facing, vel, onGround, climb = null) {
+  update(dt, pos, facing, vel, onGround, climb = null, gliding = false) {
     this.root.position.copy(pos);
     this.root.rotation.y = facing;
     const gait = this.gait;
@@ -141,5 +143,25 @@ export class PlayerView {
       gait.measure(dt, pos);
       gait.apply(dt, pos, facing);
     }
+    this._flyPose(dt, gliding);
+  }
+
+  // 滑空の姿勢: 体を前へ倒して横にする（ゲームの Flying の見た目合わせ: 前へ 72.9 度・少し傾ける。腰の高さを中心に）
+  _flyPose(dt, gliding) {
+    const m = this.model;
+    if (!m || !this.modelBase) return;
+    const want = gliding ? 1 : 0;
+    this.fly += (want - this.fly) * (1 - Math.exp(-(gliding ? 7 : 10) * dt));
+    if (this.fly < 0.001 && !gliding) {
+      this.fly = 0;
+      m.quaternion.identity();
+      m.position.copy(this.modelBase);
+      return;
+    }
+    const t = this.fly;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(72.9) * t, 0, THREE.MathUtils.degToRad(-15) * t, 'XYZ'));
+    const pivot = new THREE.Vector3(0, 0.8, 0);
+    m.quaternion.copy(q);
+    m.position.copy(this.modelBase).sub(pivot).applyQuaternion(q).add(pivot);
   }
 }

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {
   Piece, resolveBuildingPlacement, gridAt, isBuildingKind, xz,
 } from './wall.js';
+import { updateScenery } from './scenery.js';
 import { buildRoofScene, domeShellY, insideWalk, spawnPoint, ROOF_Y, bedBlocks, bedTopAt, bedRayHit, BED_BOX } from './roof.js';
 import { buildPieceMesh, setMarbleTexture, disposeObject } from './pieces_view.js';
 import { toJson, fromJson } from './roof_build_io.js';
@@ -398,6 +399,102 @@ function advanceHopChainMul(nearGround) {
   return 1.0;
 }
 
+// --- WASD ダッシュ（ゲームの player_avatar_wasd_dash.gd と同じ） ---
+// W を 2 回: 前へダッシュ（16 m/s）。W を押したままなら続き、A/D で曲がる。空中では滑空のように少しずつ下がる。
+// ダッシュ中に Space: ダッシュジャンプ（空中ならもう一度で二段ジャンプ）。S を 2 回: 振り向く、A/D を 2 回: 45 度向きを変える
+const DOUBLE_TAP_MS = 280;
+const DASH_SPEED = 16.0;
+const DASH_SEC = 0.28;
+const SNAP_TURN_YAW = Math.PI * 0.25;
+const DASH_CAM_YAW_RATE = 2.2;
+const dash = { time: 0, holding: false, dir: new THREE.Vector3(), jumped: false, jumpVy: 0, airVy: 0, basisYaw: null };
+const TAP_ACTION = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right' };
+const taps = {};
+const fwdOf = (yaw) => new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+const rightOf = (yaw) => new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+
+function noteMoveKey(code, down) {
+  const action = TAP_ACTION[code];
+  if (!action) return;
+  const t = taps[action] || (taps[action] = { at: 0, armed: false });
+  const now = performance.now();
+  if (!down) { if (now - t.at <= DOUBLE_TAP_MS) t.armed = true; return; }
+  if (t.armed && t.at > 0 && now - t.at <= DOUBLE_TAP_MS) {
+    t.at = 0; t.armed = false;
+    fireDoubleTap(action);
+    return;
+  }
+  t.at = now; t.armed = false;
+}
+
+function fireDoubleTap(action) {
+  if (climber.active || fan.open || renderer.xr.isPresenting) return;
+  if (action === 'up') dashForward();
+  else if (action === 'down') cam.yaw += Math.PI;
+  else if (action === 'left') cam.yaw += SNAP_TURN_YAW;
+  else if (action === 'right') cam.yaw -= SNAP_TURN_YAW;
+}
+
+function dashForward() {
+  if (dash.time > 0) return;
+  dash.dir.copy(fwdOf(cam.yaw));
+  dash.time = DASH_SEC;
+  dash.holding = true;
+  dash.jumped = false;
+  dash.jumpVy = 0;
+  dash.airVy = player.onGround ? 0 : player.vel.y;
+  dash.basisYaw = null;
+}
+
+function endDash() {
+  dash.time = 0; dash.holding = false; dash.jumped = false; dash.jumpVy = 0; dash.basisYaw = null;
+}
+
+// ダッシュを続けるか、向き（W を押したまま。A/D で横へ曲がる）
+function tickDashHold(dt, viewYaw, lateral) {
+  if (!dash.holding) return;
+  if (dash.time <= 0) { dash.holding = false; dash.basisYaw = null; return; }
+  if (!(keys.has('KeyW') || keys.has('ArrowUp')) || climber.active) { dash.holding = false; dash.time = 0; dash.basisYaw = null; return; }
+  if (Math.abs(lateral) < 0.08) {
+    dash.basisYaw = null;
+    dash.dir.copy(fwdOf(viewYaw));
+  } else {
+    if (dash.basisYaw === null) dash.basisYaw = viewYaw;
+    dash.dir.copy(fwdOf(dash.basisYaw).addScaledVector(rightOf(dash.basisYaw), lateral).normalize());
+    // カメラを進む向きへ寄せる
+    const want = Math.atan2(-dash.dir.x, -dash.dir.z);
+    let d = want - cam.yaw;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    cam.yaw += Math.sign(d) * Math.min(Math.abs(d), DASH_CAM_YAW_RATE * dt);
+  }
+  dash.time = Math.max(dash.time, 0.12);
+}
+
+// ダッシュ中のジャンプ: 地上はホップの連鎖、空中は二段ジャンプ
+function tryDashJump() {
+  const g = groundAt(player.pos.x, player.pos.z, player.pos.y);
+  const nearSupport = player.onGround || (player.pos.y - g <= NEAR_SUPPORT_GAP && player.vel.y <= 0.4);
+  if (!nearSupport) {
+    if (air.jumpUsed) return;
+    air.jumpUsed = true;
+    air.hopChain = 0; air.hopFromAir = false; air.hopLandUntil = 0;
+    dash.jumpVy = Math.max(player.vel.y, 0) + AIR_JUMP_VELOCITY;
+  } else {
+    if (!player.onGround) player.pos.y = g;
+    dash.jumpVy = JUMP_VELOCITY * advanceHopChainMul(true);
+  }
+  dash.jumped = true;
+  dash.airVy = dash.jumpVy;
+  player.vel.y = dash.jumpVy;
+  player.onGround = false;
+}
+
+// 滑空の見た目（ゲームの _is_glide_active: 二段ジャンプのあと押したまま、または空中の W ダッシュ）
+function isGlideActive() {
+  if (player.onGround || climber.active) return false;
+  return (air.jumpUsed && input.jumpHeld) || (dash.holding && dash.time > 0);
+}
+
 function tryJump() {
   const g = groundAt(player.pos.x, player.pos.z, player.pos.y);
   const nearSupport = player.onGround || (player.pos.y - g <= NEAR_SUPPORT_GAP && player.vel.y <= 0.4);
@@ -455,6 +552,37 @@ function stepPlayer(dt, viewYaw, inXrMove = false) {
     air.peakY = player.pos.y + 1.2; air.wasOnGround = false;
     return;
   }
+  tickDashHold(dt, viewYaw, input.move.x);
+  if (dash.time > 0) {
+    // ダッシュ: 入力の歩きを上書きして進む（ジャンプ分は縦に足す）
+    dash.time = Math.max(dash.time - dt, 0);
+    if (input.jump) tryDashJump();
+    input.jump = false;
+    const gliding = air.jumpUsed && input.jumpHeld;
+    if (dash.jumped) {
+      dash.jumpVy -= GRAVITY * (gliding ? GLIDE_GRAVITY_MUL : 1) * dt;
+      if (gliding && dash.jumpVy < -GLIDE_MAX_FALL_SPEED) dash.jumpVy = -GLIDE_MAX_FALL_SPEED;
+      dash.airVy = dash.jumpVy;
+      player.vel.y = dash.jumpVy;
+    } else if (dash.holding && !player.onGround) {
+      // 空中の W ダッシュは水平のまま、滑空のように少しずつ下がる
+      if (dash.airVy > 0) dash.airVy -= GRAVITY * dt;
+      else {
+        dash.airVy -= GRAVITY * GLIDE_GRAVITY_MUL * dt;
+        if (dash.airVy < -GLIDE_MAX_FALL_SPEED) dash.airVy = -GLIDE_MAX_FALL_SPEED;
+      }
+      player.vel.y = dash.airVy;
+    } else {
+      player.vel.y = player.onGround ? 0 : player.vel.y - GRAVITY * dt;
+    }
+    player.vel.x = dash.dir.x * DASH_SPEED;
+    player.vel.z = dash.dir.z * DASH_SPEED;
+    player.facing = Math.atan2(dash.dir.x, dash.dir.z);
+    integratePlayer(dt);
+    if (dash.jumped && player.onGround && dash.jumpVy <= 0) { dash.jumped = false; dash.jumpVy = 0; }
+    if (player.onGround) dash.airVy = 0;
+    return;
+  }
   want.multiplyScalar(SPEED * (input.sprint ? SPRINT_SPEED_MUL : 1));
   // ゲームの _steer_xz_velocity と同じ: 一定の加速で近づける（逆向きは速く、手を離すと MOVE_DECEL で止まる）
   const hv = new THREE.Vector3(player.vel.x, 0, player.vel.z);
@@ -475,11 +603,15 @@ function stepPlayer(dt, viewYaw, inXrMove = false) {
   }
   if (input.jump) tryJump();
   input.jump = false;
-  // 滑空: 二段ジャンプのあと押したままなら、ゆっくり落ちる
-  const gliding = air.jumpUsed && input.jumpHeld && !player.onGround && player.vel.y < 0;
+  // 滑空: 二段ジャンプのあと押したままなら、重力が 0.2 倍（ゲームと同じく上りのあいだも。高く舞い上がってゆっくり降りる）
+  const gliding = air.jumpUsed && input.jumpHeld && !player.onGround;
   player.vel.y -= GRAVITY * (gliding ? GLIDE_GRAVITY_MUL : 1) * dt;
   if (gliding && player.vel.y < -GLIDE_MAX_FALL_SPEED) player.vel.y = -GLIDE_MAX_FALL_SPEED;
+  integratePlayer(dt);
+}
 
+// 速度で動かし、壁と床に当てる
+function integratePlayer(dt) {
   const pos = player.pos;
   const nx = pos.x + player.vel.x * dt;
   if (walkable(nx, pos.z, RADIUS, pos.y)) pos.x = nx; else player.vel.x = 0;
@@ -799,6 +931,7 @@ function selectItem(i) {
 
 window.addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+  if (!e.repeat) noteMoveKey(e.code, true);
   keys.add(e.code);
   if (e.code === 'Space') { if (!e.repeat) input.jump = true; e.preventDefault(); }
   const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].indexOf(e.code);
@@ -810,7 +943,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && fan.open) fan.close();
   if (e.code === 'KeyZ' && (e.ctrlKey || e.metaKey)) { undoLast(); e.preventDefault(); }
 });
-window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('keyup', (e) => { keys.delete(e.code); noteMoveKey(e.code, false); });
 window.addEventListener('blur', () => keys.clear());
 
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1255,7 +1388,7 @@ function frameBody() {
     input.jumpHeld = keys.has('Space') || touch.jumpHeld;
   }
   stepPlayer(dt, viewYaw, inXr);
-  playerView.update(dt, player.pos, player.facing, player.vel, player.onGround, climber.active ? climber : null);
+  playerView.update(dt, player.pos, player.facing, player.vel, player.onGround, climber.active ? climber : null, isGlideActive());
   playerView.root.visible = !inXr;
 
   if (inXr) {
@@ -1281,6 +1414,7 @@ function frameBody() {
   updateWindSound(dt, wind.effective(), wind.gust);
   sunFlare.update(dt, inXr ? renderer.xr.getCamera() : camera, SUN_DIR, !inXr);
   animateCurtains(dt);
+  updateScenery(dt);
   links.update(aimOrigin, aimDir);
   sun.position.copy(player.pos).add(SUN_OFFSET);
   sky.position.copy(player.pos);

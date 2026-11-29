@@ -246,7 +246,7 @@ function buildCedars(group, groundY) {
   const cones = [], trunks = [];
   const n = 90;
   for (let i = 0; i < n; i++) {
-    const a = rng() * Math.PI * 2, d = 58 + rng() * 120;
+    const a = rng() * Math.PI * 2, d = 58 + rng() * (ISLAND_R - 66);
     const x = Math.cos(a) * d, z = Math.sin(a) * d, s = 0.8 + rng() * 1.0;
     trunks.push(new THREE.Matrix4().compose(new THREE.Vector3(x, groundY + 1.2 * s, z), new THREE.Quaternion(), new THREE.Vector3(s, s, s)));
     for (let k = 0; k < 3; k++) {
@@ -264,7 +264,84 @@ function buildCedars(group, groundY) {
   group.add(coneMesh, trunkMesh);
 }
 
+// 島（草の地面）と浜と海。海は波の法線マップを流すだけ（軽い）
+export const ISLAND_R = 120;
+const BEACH_W = 9;
+let seaNormal = null;
+
+function makeWaveNormals(size = 256) {
+  // 継ぎ目のない高さ（いくつかの正弦波と値ノイズ）から法線を作る
+  const h = new Float32Array(size * size);
+  let seed = 3;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const waves = [];
+  for (let i = 0; i < 14; i++) {
+    const kx = Math.round((rnd() * 2 - 1) * 9), kz = Math.round((rnd() * 2 - 1) * 9);
+    if (kx === 0 && kz === 0) continue;
+    waves.push([kx, kz, 1 / Math.hypot(kx, kz), rnd() * Math.PI * 2]);
+  }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let v = 0;
+      for (const [kx, kz, a, ph] of waves) v += a * Math.sin(((kx * x + kz * y) / size) * Math.PI * 2 + ph);
+      h[y * size + x] = v;
+    }
+  }
+  const px = new Uint8Array(size * size * 4);
+  const at = (x, y) => h[((y + size) % size) * size + ((x + size) % size)];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) * 2.2, dy = (at(x, y + 1) - at(x, y - 1)) * 2.2;
+      const n = new THREE.Vector3(-dx, -dy, 1).normalize();
+      const k = (y * size + x) * 4;
+      px[k] = (n.x * 0.5 + 0.5) * 255; px[k + 1] = (n.y * 0.5 + 0.5) * 255; px[k + 2] = (n.z * 0.5 + 0.5) * 255; px[k + 3] = 255;
+    }
+  }
+  const t = new THREE.DataTexture(px, size, size, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+
+function buildIslandAndSea(group, groundY) {
+  const grass = new THREE.Mesh(new THREE.CircleGeometry(ISLAND_R, 72),
+    new THREE.MeshStandardMaterial({ color: 0x6f9a4a, roughness: 1 }));
+  grass.rotation.x = -Math.PI / 2;
+  grass.position.y = groundY;
+  grass.receiveShadow = true;
+  group.add(grass);
+  // 浜（島の縁から海へ下がる輪）
+  const beach = new THREE.Mesh(new THREE.CylinderGeometry(ISLAND_R, ISLAND_R + BEACH_W, 1.6, 72, 1, true),
+    new THREE.MeshStandardMaterial({ color: 0xe3d3a8, roughness: 1 }));
+  beach.position.y = groundY - 0.8;
+  group.add(beach);
+  // 海
+  seaNormal = makeWaveNormals();
+  seaNormal.repeat.set(70, 70);
+  const sea = new THREE.Mesh(new THREE.CircleGeometry(460, 64),
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color().setRGB(0.12, 0.42, 0.5, THREE.SRGBColorSpace),
+      roughness: 0.12, metalness: 0.0, normalMap: seaNormal, normalScale: new THREE.Vector2(0.55, 0.55), envMapIntensity: 1.4,
+    }));
+  sea.rotation.x = -Math.PI / 2;
+  sea.position.y = groundY - 1.3;
+  sea.receiveShadow = false;
+  sea.name = 'Sea';
+  group.add(sea);
+}
+
+// 毎フレーム（波を流す）
+export function updateScenery(dt) {
+  if (!seaNormal) return;
+  seaNormal.offset.x = (seaNormal.offset.x + dt * 0.006) % 1;
+  seaNormal.offset.y = (seaNormal.offset.y + dt * 0.0035) % 1;
+}
+
 export function buildScenery(group, texLoader, groundY) {
+  buildIslandAndSea(group, groundY);
   buildPaving(group, texLoader, groundY);
   buildTrees(group, groundY);
   buildCedars(group, groundY);

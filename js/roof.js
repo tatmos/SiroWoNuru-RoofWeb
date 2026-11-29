@@ -169,13 +169,7 @@ export function buildRoofScene(scene, texLoader) {
   box(34.6 - 25.45, rimH, 0.2, (25.45 + 34.6) / 2, ry, 3.6 - 0.1, parapetMat);
   box(25.45 - 20, rimH, 0.2, (20 + 25.45) / 2, ROOF_Y - 0.62 + rimH / 2, 7.6 - 0.1, parapetMat);
   box(0.2, rimH, 4.0, 25.45 - 0.1, ROOF_Y - 0.62 + rimH / 2, 5.6, parapetMat);
-  // 地面（草）と、石畳・木（scenery.js）
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(260, 48),
-    new THREE.MeshStandardMaterial({ color: 0x6f9a4a, roughness: 1 }));
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.y = BASE_Y - 0.3;
-  ground.receiveShadow = true;
-  group.add(ground);
+  // 島の地面・浜・海と、石畳・木（scenery.js）
   buildScenery(group, texLoader, BASE_Y - 0.3);
   scene.add(group);
   return group;
