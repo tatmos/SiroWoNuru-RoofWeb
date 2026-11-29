@@ -47,8 +47,7 @@ const GLASS_FRAME_BOTTOM_MM = 1.8; // 下（ダボ穴が入る）
 const GLASS_PANE_T_MM = 1.0;
 // 上下がガラスどうしのとき、枠を外してダボ・ダボ穴のまわりだけ残す台の余白
 const GLASS_DOWEL_MARGIN_MM = 1.0;
-// ガラスの天井: となりのガラスの天井とつながらない辺と、ダボ穴のまわりだけ厚く、ほかは薄い板
-const GLASS_LID_FRAME_MM = 1.2;
+// ガラスの天井: ダボ穴のまわりだけ厚く、ほかは薄い板（辺の枠なし）
 const GLASS_SOCKET_PAD_MM = 0.45; // 角は丸める
 const LEVEL_TOL = 0.2;
 const Y_TOL = 0.08;
@@ -116,7 +115,7 @@ export function export3mf(rows, scale = 100.0, withBase = true, bricks = true, t
       const lidSh = [], lidTop = [];
       for (const w of cl) {
         if (matOf(w) !== mat) continue;
-        if (mat === 'glass') lidSh.push(...glassLidShells(w, L, mm, holes, cl));
+        if (mat === 'glass') lidSh.push(...glassLidShells(w, L, mm, holes));
         else lidSh.push(...lidShells(w, L, mm, holes));
         if (bricks && String(w.kind || '') === 'wall') lidTop.push(...flatBrickShells(w, mm, L + LID_T_MM / mm));
       }
@@ -615,6 +614,7 @@ function planCourses(solid, mm) {
     for (const lw of lids.get(S.top) || []) {
       if (inTri(p, triXZ(lw), XZ_TOL)) {
         S.peg = true;
+        if (S.kind === 'glass' && matOf(lw) === 'glass') S.glass_up = true; // 上がガラスの天井: 上の枠を外す（板が天井の板とつながる）
         if (!pockets.has(S.top)) pockets.set(S.top, []);
         pockets.get(S.top).push(socketCutter(S, mm));
         break;
@@ -683,12 +683,12 @@ function growConvex(ring, d) {
   return out;
 }
 
-// ガラスの天井: 薄い板（GLASS_PANE_T_MM。置き台側）と、厚い所（LID_T_MM）。厚い所は、同じ高さのほかのガラスの
-// 天井とつながらない辺の枠と、ダボ穴のまわり。穴は holes の深さまであける
-function glassLidShells(w, level, mm, holes, lidsHere) {
+// ガラスの天井: 薄い板（GLASS_PANE_T_MM。置き台側）と、ダボ穴のまわりだけ厚い所（LID_T_MM）。辺の枠はつけない。
+// 穴は holes の深さまであける
+function glassLidShells(w, level, mm, holes) {
   const PC = window.polygonClipping;
   const tri = lidTri(w);
-  const t = LID_T_MM / mm, pt = GLASS_PANE_T_MM / mm, fw = GLASS_LID_FRAME_MM / mm;
+  const t = LID_T_MM / mm, pt = GLASS_PANE_T_MM / mm;
   const mid = level + Math.min(SOCKET_D_MM / mm, t);
   const hole = holePolysOf(holes);
   const minusHoles = (polys) => (hole.length ? PC.difference(polys, ...hole.map((h) => [h])) : polys);
@@ -697,26 +697,7 @@ function glassLidShells(w, level, mm, holes, lidsHere) {
     const sh = extrudeRings(shape, level, Math.min(level + pt, mid));
     if (sh) out.push(sh);
   }
-  const others = lidsHere.filter((m) => m !== w && matOf(m) === 'glass').map(lidTri);
-  const c = [(tri[0][0] + tri[1][0] + tri[2][0]) / 3, (tri[0][1] + tri[1][1] + tri[2][1]) / 3];
-  const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
-  const thick = [];
-  for (let i = 0; i < 3; i++) {
-    const a = tri[i], b = tri[(i + 1) % 3];
-    let shared = false;
-    for (const o of others) {
-      for (let j = 0; j < 3; j++) {
-        const oa = o[j], ob = o[(j + 1) % 3];
-        if ((dist(a, oa) < XZ_TOL && dist(b, ob) < XZ_TOL) || (dist(a, ob) < XZ_TOL && dist(b, oa) < XZ_TOL)) shared = true;
-      }
-    }
-    if (shared) continue; // となりのガラスの天井とつながる辺は枠にしない
-    let nx = -(b[1] - a[1]), ny = b[0] - a[0];
-    const len = Math.hypot(nx, ny);
-    nx /= len; ny /= len;
-    if ((c[0] - a[0]) * nx + (c[1] - a[1]) * ny < 0) { nx = -nx; ny = -ny; }
-    thick.push([a, b, [b[0] + nx * fw, b[1] + ny * fw], [a[0] + nx * fw, a[1] + ny * fw]]);
-  }
+  const thick = []; // 辺の枠はつけない（下のガラスの壁・となりの天井と板がそのままつながる）
   for (const h of hole) thick.push(growConvex(h, GLASS_SOCKET_PAD_MM / mm));
   for (const q of thick) {
     for (const piece of PC.intersection([q], [tri])) {
