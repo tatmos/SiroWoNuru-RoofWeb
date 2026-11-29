@@ -6,6 +6,9 @@ const FILES = {
   chest: 'assets/sfx/sfx_chest.wav',
   undo: 'assets/sfx/sfx_undo.wav',
   wind: 'assets/sfx/weather_wind_loop.ogg',
+  // 滑空（ゲームの match_audio.gd の glide / gliding）
+  glide: 'assets/sfx/sfx_glide.ogg',
+  gliding: 'assets/sfx/sfx_gliding.ogg',
   // 屋上の床・レンガ・大理石はゲームでは「concrete」の着地音。高く落ちたら重い岩の音
   land_concrete: 'assets/sfx/sfx_landing_concrete.wav',
   land_heavy_rock1: 'assets/sfx/sfx_landing_heavy_rock1.wav',
@@ -147,4 +150,33 @@ export function updateWindSound(dt, eff, gust) {
   windLevel += (want - windLevel) * Math.min(1, dt / 0.6);
   windGain.gain.value = windLevel;
   windSrc.playbackRate.value = 0.82 + 0.32 * Math.min(Math.max(eff, 0), 1.3) + 0.06 * gust;
+}
+
+// 滑空の音（ゲームの play_glide: 始めに -2 dB のワンショット、set_gliding: 滑空中は -3 dB のループ）
+let glideSrc = null, glideGain = null, glideLevel = 0, wasGliding = false;
+export function updateGlideSound(dt, active) {
+  if (!ctx) return;
+  if (active && !wasGliding) play('glide', -2.0);
+  wasGliding = active;
+  if (!buffers.gliding) return;
+  if (active && !glideSrc) {
+    glideSrc = ctx.createBufferSource();
+    glideSrc.buffer = buffers.gliding;
+    glideSrc.loop = true;
+    glideGain = ctx.createGain();
+    glideGain.gain.value = 0;
+    glideSrc.connect(glideGain).connect(master);
+    glideSrc.start();
+  }
+  if (!glideSrc) return;
+  const want = active ? Math.pow(10, -3.0 / 20) : 0;
+  // 鳴り始めは速く、止めるときは少しだけ残す
+  glideLevel += (want - glideLevel) * Math.min(1, dt / (active ? 0.08 : 0.18));
+  glideGain.gain.value = glideLevel;
+  if (!active && glideLevel < 0.003) {
+    glideSrc.stop();
+    glideSrc.disconnect();
+    glideSrc = null;
+    glideLevel = 0;
+  }
 }

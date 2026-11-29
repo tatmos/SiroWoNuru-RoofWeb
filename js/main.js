@@ -16,7 +16,7 @@ import { FanMenu } from './fan.js';
 import { XrControls } from './xr.js';
 import { Chests } from './chests.js';
 import { LinkBoards } from './links.js';
-import { playPlace, playPickup, playChest, playLand, Steps, playUndo, updateWindSound } from './sound.js';
+import { playPlace, playPickup, playChest, playLand, Steps, playUndo, updateWindSound, updateGlideSound } from './sound.js';
 import { Wind, Leaves, SunFlare } from './env_fx.js';
 import { Climber } from './climb.js';
 
@@ -1412,6 +1412,7 @@ function frameBody() {
   wind.update(dt);
   leaves.update(dt, player.pos, wind);
   updateWindSound(dt, wind.effective(), wind.gust);
+  updateGlideSound(dt, isGlideActive());
   sunFlare.update(dt, inXr ? renderer.xr.getCamera() : camera, SUN_DIR, !inXr);
   animateCurtains(dt);
   updateScenery(dt);
