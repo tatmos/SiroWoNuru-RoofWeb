@@ -125,10 +125,12 @@ export class ProceduralGait {
     return true;
   }
 
-  // mixer.update の前に呼ぶ
+  // mixer.update の前に呼ぶ。前のフレームのクリップの姿勢（手続きで動かす前）へ戻す。
+  // 元の姿勢へ戻すと、three.js の mixer は値が前のフレームと同じ骨には書きこまないので、
+  // クリップのキーが止まっている間だけ骨が元の姿勢に残ってしまう（待機中に周期的に体がずれる）
   restore() {
-    if (!this.ok) return;
-    this.bones.forEach((b, i) => { b.position.copy(this.rest[i].p); b.quaternion.copy(this.rest[i].q); });
+    if (!this.ok || !this.clipPose) return;
+    this.bones.forEach((b, i) => { b.position.copy(this.clipPose[i].p); b.quaternion.copy(this.clipPose[i].q); });
   }
 
   // 体の位置から速さと足元の床を測る（ゲームの _physics_process）
@@ -165,10 +167,11 @@ export class ProceduralGait {
     if (!this.ok) return;
     const want = this.gaitOn ? 1 : 0;
     this.w = moveToward(this.w, want, (this.gaitOn ? BLEND_IN : BLEND_OUT) * Math.max(dt, 0));
-    if (this.w <= 0.001) { this.phase = 0; return; }
+    if (this.w <= 0.001) { this.phase = 0; this.clipPose = null; return; }
     this.root.updateMatrixWorld(true);
-    // 混ぜる前（クリップの姿勢）を残す
+    // 混ぜる前（クリップの姿勢）を残す（次のフレームの restore もここへ戻す）
     const before = this.bones.map((b) => ({ p: b.position.clone(), q: b.quaternion.clone() }));
+    this.clipPose = before;
 
     const [thighL, calfL, footL] = this.leg.l;
     const legLen = worldPos(thighL).distanceTo(worldPos(calfL)) + worldPos(calfL).distanceTo(worldPos(footL));
